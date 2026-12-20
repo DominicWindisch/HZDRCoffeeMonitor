@@ -174,7 +174,7 @@ def draw_tile(tile_x, tile_y, pot):
 
 def update_display(coffee_pots):
     for i, pot in enumerate(coffee_pots):
-        x = 15 + i * 195
+        x = 9 + i * 202
         draw_tile(x, 130, pot)
 
 def draw_footer(last_update_text):
