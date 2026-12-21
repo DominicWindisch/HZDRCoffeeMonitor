@@ -33,12 +33,13 @@ is_sleeping = False
 # --- BLUETOOTH IRQ ---
 new_ble_data = None
 ble_update_flag = False
+broadcaster_addr = None
 
 def bt_irq(event, data):
-    global new_ble_data, ble_update_flag
+    global new_ble_data, ble_update_flag, broadcaster_addr
     if event == 5: # _IRQ_SCAN_RESULT
-        _, _, _, _, adv_data = data
-        
+        addr_type, addr, adv_type, rssi, adv_data = data
+
         i = 0
         found_data = None
         adv_len = len(adv_data)
@@ -51,10 +52,33 @@ def bt_irq(event, data):
                 found_data = adv_data[i+2 : i+1+length]
                 break
             i += 1 + length
-            
-        if found_data and len(found_data) >= 17 and found_data[0:2] == b'\xfe\xca':
-            new_ble_data = bytes(found_data[2:17])
-            ble_update_flag = True
+
+        if found_data and len(found_data) >= 20 and found_data[0:2] == b'\xfe\xca':
+            # Fuehrende Nullbytes tolerieren, sofern dahinter noch ein
+            # vollstaendiges 18-Byte-Paket (15 Kannen + 3 Vorräte) steht.
+            raw_payload = found_data[2:]
+            off = 0
+            max_off = len(raw_payload) - 18
+            while off < max_off and raw_payload[off] == 0:
+                off += 1
+            candidate = raw_payload[off:off + 18]
+
+            # Auf plausiblen Zeitstempel pruefen und die Adresse des
+            # CoffeeProxy-Broadcasters merken; Fremdgeraete mit derselben
+            # Manufacturer-ID 0xCAFE werden ignoriert.
+            hour = candidate[0]
+            minute = candidate[1]
+            day = candidate[2]
+            month = candidate[3]
+            year = candidate[4] | (candidate[5] << 8)
+            if (hour <= 23 and minute <= 59 and 1 <= day <= 31 and
+                    1 <= month <= 12 and 2024 <= year <= 2100):
+                addr_b = bytes(addr)
+                if broadcaster_addr is None:
+                    broadcaster_addr = addr_b
+                if addr_b == broadcaster_addr:
+                    new_ble_data = bytes(candidate)
+                    ble_update_flag = True
 
 ble.irq(bt_irq)
 print("> activate gap_scan")
@@ -78,6 +102,33 @@ logo_fb = framebuf.FrameBuffer(
     framebuf.MONO_HLSB
 )
 
+# Layout passend zum 3D-Overlay:
+# 3 Kannenfenster (Mitte ca. 100 / 300 / 500 px) + rechte Spalte für Vorräte.
+POT_X0 = 13
+POT_PITCH = 200
+POT_Y = 135
+POT_W = 175
+POT_H = 288
+
+SUPPLY_X = 605
+SUPPLY_Y = 136
+SUPPLY_W = 185
+SUPPLY_H = 292
+SUPPLY_LINES = ("Kaffee", "Milch", "Filter")
+# Ab diesem Wert ist der Balken voll; alles darueber bleibt ebenfalls voll.
+# Bei Bedarf je Vorrat anpassen, z.B. (10, 10, 20).
+SUPPLY_MAX = (10, 10, 10)
+
+# 32x32 Symbole (MONO_HLSB, 0 = schwarz, 1 = weiss)
+_ICON_BEANS = b'\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xfe\x1f\xff\xff\xfc\x0f\xff\xff\xf8\x07\xff\xff\xf0\x03\xf8\x7f\xe1\xa1\xf0?\xe3\x91\xe0\x1f\xe3\xd1\xc0\x0f\xc7\xc8\x86\x87\xc7\xd8\x8eG\xc7\x98\x8fG\xc7\xb8\x1f#\xc78\x1fc\xc78\x1ec\xc7\xb8\x1e\xe3\xc7\x98\x1c\xe3\xe3\x91\x1c\xe3\xe3\x91\x1e\xe3\xe1\xa1\x1ec\xf0\x03\x8eG\xf8\x07\x8eG\xfc\x0f\x86\x87\xfe\x1f\xc0\x0f\xff\xff\xe0\x1f\xff\xff\xf0?\xff\xff\xf8\x7f\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff'
+_ICON_MILK = b'\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xe0\x03\xff\xff\xc0\x01\xff\xff\x80\x00\xff\xff\x8f8\xff\xff\x1f<\x7f\xff\x1f<\x7f\xfe?>?\xfe?>?\xfc\x00\x00\x1f\xfe\xff\xff\xbf\xfe\xff\xff\xbf\xfe\xff\xff\xbf\xfe\xff\xff\xbf\xfe\xff\xff\xbf\xfe\xc0\x01\xbf\xfe\xc0\x01\xbf\xfe\xc0\x01\xbf\xfe\xff\xff\xbf\xfe\xff\xff\xbf\xfe\xc0\x0f\xbf\xfe\xc0\x0f\xbf\xfe\xc0\x0f\xbf\xfe\xff\xff\xbf\xfe\xff\xff\xbf\xfe\xff\xff\xbf\xfe\xff\xff\xbf\xfe\x00\x00?\xff\xff\xff\xff\xff\xff\xff\xff'
+_ICON_FILTER = b'\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xf0\x00\x00\x07\xe0\x00\x00\x03\xe0\x00\x00\x03\xf1\xff\xff\xc7\xf1\xff\xff\xc7\xf8\xff\xff\x8f\xf8\xff\xff\x8f\xfc\x00\x00\x1f\xfc\x00\x00\x1f\xfe?\xfe?\xfe?\xfe?\xff\x1f\xfc\x7f\xff\x00\x00\x7f\xff\x80\x00\xff\xff\x8f\xf8\xff\xff\xc7\xf1\xff\xff\xc7\xf1\xff\xff\xe0\x03\xff\xff\xe0\x03\xff\xff\xf0\x07\xff\xff\xf0\x07\xff\xff\xf8\x0f\xff\xff\x80\x00\xff\xff\x80\x00\xff\xff\x80\x00\xff\xff\xff\xff\xff\xff\xff\xff\xff'
+supply_icons = (
+    framebuf.FrameBuffer(bytearray(_ICON_BEANS), 32, 32, framebuf.MONO_HLSB),
+    framebuf.FrameBuffer(bytearray(_ICON_MILK), 32, 32, framebuf.MONO_HLSB),
+    framebuf.FrameBuffer(bytearray(_ICON_FILTER), 32, 32, framebuf.MONO_HLSB),
+)
+
 def dither_rect(x, y, w, h):
     for py in range(y, y + h):
         start_x = x if py % 2 == 0 else x + 1
@@ -97,19 +148,15 @@ def draw_icon_battery_low(x, y):
     display_proxy.fill_rect(x + 4, y + 4, 5, 8, 0x00)
 
 def draw_tile(tile_x, tile_y, pot):
-    w, h = 175, 290 
-    
-    if pot['conn'] == 0: 
-        dither_rect(tile_x + 10, tile_y + 10, w, h)
-        
-    display_proxy.fill_rect(tile_x, tile_y, w, h, 0xff) 
-    display_proxy.rect(tile_x, tile_y, w, h, 0x00)
+    w, h = POT_W, POT_H
+
+    display_proxy.fill_rect(tile_x, tile_y, w, h, 0xff)
 
     if pot['is_brewing'] == 1 and pot['conn'] == 0:
         for i in range(5):
             display_proxy.rect(tile_x + i, tile_y + i, w - 2*i, h - 2*i, 0x00)
 
-    carafe_x = tile_x + 20
+    carafe_x = tile_x + (w - 135) // 2
     carafe_y = tile_y + 20
     if pot['conn'] == 1:
         fb_nowifi = framebuf.FrameBuffer(bytearray(sprites.no_wifi), 135, 162, framebuf.MONO_HLSB)
@@ -172,10 +219,98 @@ def draw_tile(tile_x, tile_y, pot):
             for px in range(start_x, tile_x + w , 2):
                 display_proxy.pixel(px, py, 0xff)
 
+def text_width(s):
+    w = 0
+    for c in s:
+        w += font_text.get_ch(c)[2]
+    return w
+
+def draw_text_ink(s, x, y, bold=True, split_x=None):
+    # split_x: links davon liegt schwarzer Balkenfuellung -> weiße Schrift,
+    # rechts davon weisser Hintergrund -> schwarze Schrift.
+    for c in s:
+        glyph, ch_h, ch_w = font_text.get_ch(c)
+        bpr = (ch_w + 7) // 8
+        for row in range(ch_h):
+            for col in range(ch_w):
+                if glyph[row * bpr + col // 8] & (1 << (7 - (col % 8))):
+                    base_x = x + col
+                    py = y + row
+                    for dx in ((0, 1) if bold else (0,)):
+                        px = base_x + dx
+                        if split_x is not None and px < split_x:
+                            display_proxy.pixel(px, py, 0xff)
+                        else:
+                            display_proxy.pixel(px, py, 0x00)
+        x += ch_w
+
+def set_round_corners(x, y, w, h, r, color):
+    r2 = r * r
+    for dy in range(r):
+        for dx in range(r):
+            a = r - dx
+            b = r - dy
+            if a * a + b * b > r2:
+                display_proxy.pixel(x + dx, y + dy, color)
+                display_proxy.pixel(x + w - 1 - dx, y + dy, color)
+                display_proxy.pixel(x + dx, y + h - 1 - dy, color)
+                display_proxy.pixel(x + w - 1 - dx, y + h - 1 - dy, color)
+
+def draw_supplies():
+    display_proxy.fill_rect(SUPPLY_X, SUPPLY_Y, SUPPLY_W, SUPPLY_H, 0xff)
+
+    bar_x = SUPPLY_X + 10
+    bar_w = SUPPLY_W - 20
+    bar_h = 38
+    border = 4
+    row_h = 94
+    top = SUPPLY_Y + 4
+
+    for i in range(3):
+        row_y = top + i * row_h
+
+        # Symbol links, Beschriftung rechts daneben
+        icon_x = SUPPLY_X + 10
+        display_proxy.blit(supply_icons[i], icon_x, row_y)
+        draw_text_ink(SUPPLY_LINES[i], icon_x + 32 + 8, row_y + 6, True)
+
+        # Balken mit abgerundeter Umrahmung
+        bar_y = row_y + 38
+        display_proxy.fill_rect(bar_x, bar_y, bar_w, bar_h, 0x00)
+        set_round_corners(bar_x, bar_y, bar_w, bar_h, 6, 0xff)
+
+        inner_x = bar_x + border
+        inner_y = bar_y + border
+        inner_w = bar_w - 2 * border
+        inner_h = bar_h - 2 * border
+        display_proxy.fill_rect(inner_x, inner_y, inner_w, inner_h, 0xff)
+        set_round_corners(inner_x, inner_y, inner_w, inner_h, 3, 0x00)
+
+        val = supplies_data[i]
+        if val < 0:
+            val = 0
+        max_val = SUPPLY_MAX[i]
+        if max_val <= 0:
+            max_val = 100
+
+        fill_w = inner_w * val // max_val
+        if fill_w > inner_w:
+            fill_w = inner_w
+        if fill_w > 0:
+            display_proxy.fill_rect(inner_x, inner_y, fill_w, inner_h, 0x00)
+
+        # Tatsaechliche Anzahl mittig im Balken: invers zur jeweiligen
+        # Balkenfarbe (weiss auf schwarzer Fuellung, schwarz auf weiss).
+        num_str = str(val)
+        nw = text_width(num_str)
+        nx = bar_x + (bar_w - nw) // 2
+        draw_text_ink(num_str, nx, inner_y + (inner_h - 18) // 2 - 1, True, inner_x + fill_w)
+
 def update_display(coffee_pots):
-    for i, pot in enumerate(coffee_pots):
-        x = 9 + i * 202
-        draw_tile(x, 130, pot)
+    for i in range(3):
+        x = POT_X0 + i * POT_PITCH
+        draw_tile(x, POT_Y, coffee_pots[i])
+    draw_supplies()
 
 def draw_footer(last_update_text):
     display_proxy.fill_rect(0, 455, 800, 35, 0xff) 
@@ -211,6 +346,7 @@ current_month = 1
 current_year = 2026
 
 coffee_pots_data = [{'fill': 0, 'batt': 0, 'conn': 1, 'is_brewing': 0, 'steam_level': 0, 'age_mins': 0} for _ in range(4)]
+supplies_data = [0, 0, 0]  # Kaffeebohnen, Milch, Kaffeefilter
 
 last_ble_rx_ms = time.ticks_ms()
 last_minute_tick = time.ticks_ms()
@@ -363,6 +499,8 @@ try:
             
             if daten_sind_valide and len(temp_coffee_pots) == 4:
                 coffee_pots_data = temp_coffee_pots
+                if len(new_ble_data) >= 18:
+                    supplies_data = [new_ble_data[15], new_ble_data[16], new_ble_data[17]]
                 last_update_time = f"{date_str} {time_str} Uhr"
                 needs_display_update = True
 

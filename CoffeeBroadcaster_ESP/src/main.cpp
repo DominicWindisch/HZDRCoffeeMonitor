@@ -43,7 +43,7 @@ void setup()
     pAdvertising = BLEDevice::getAdvertising();
 
     Serial.println("Warte auf serielle Daten...");
-    Serial.println("Erwartetes Format (30 Tokens): 08:30 22.05.2026 4  [fill batt conn is_brewing steam age_mins] ...");
+    Serial.println("Erwartetes Format (33 Tokens): 08:30 22.05.2026 4 [fill batt conn is_brewing steam age_mins] x4 [kaffee milch filter]");
 }
 
 void parseAndBroadcast(String input)
@@ -55,24 +55,24 @@ void parseAndBroadcast(String input)
     const char *delimiters = " :.,;";
     char *token = strtok(buf, delimiters);
     
-    // Array vergrößert, da wir jetzt 30 Tokens (6 Header + 4x6 Kannen) erwarten
-    int tokens[35]; 
+    // 33 Tokens: 6 Header + 4x6 Kannen + 3 Vorräte (Kaffee, Milch, Filter)
+    int tokens[40];
     int tokenCount = 0;
 
-    while (token != NULL && tokenCount < 35)
+    while (token != NULL && tokenCount < 40)
     {
         tokens[tokenCount++] = atoi(token);
         token = strtok(NULL, delimiters);
     }
 
-    if (tokenCount < 30)
+    if (tokenCount < 33)
     {
-        Serial.printf("Fehler: Zu wenige Parameter! (Erhalten: %d, Erwartet: 30)\n", tokenCount);
+        Serial.printf("Fehler: Zu wenige Parameter! (Erhalten: %d, Erwartet: 33)\n", tokenCount);
         return;
     }
 
-    // --- 17-Byte Payload zusammenbauen ---
-    uint8_t payload[17];
+    // --- 20-Byte Payload zusammenbauen (2 Header + 15 Kannen + 3 Vorräte) ---
+    uint8_t payload[20];
 
     // Exklusiver Header (0xCAFE in Little Endian -> FE CA)
     payload[0] = 0xFE;
@@ -109,9 +109,18 @@ void parseAndBroadcast(String input)
         payload[9 + i * 2 + 1] = (val >> 8) & 0xFF;     // High Byte
     }
 
+    // Vorräte: Kaffee, Milch, Kaffeefilter (je 1 Byte, 0..255)
+    for (int i = 0; i < 3; i++)
+    {
+        int v = tokens[30 + i];
+        if (v < 0) v = 0;
+        if (v > 255) v = 255;
+        payload[17 + i] = (uint8_t)v;
+    }
+
     // --- BLE Paket senden ---
     BLEAdvertisementData oAdvertisementData = BLEAdvertisementData();
-    std::string manufData((char *)payload, 17); // 17 Bytes Länge!
+    std::string manufData((char *)payload, 20); // 20 Bytes Länge
 
     oAdvertisementData.setManufacturerData(manufData);
     pAdvertising->setAdvertisementData(oAdvertisementData);

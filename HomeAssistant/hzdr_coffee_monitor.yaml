@@ -43,7 +43,7 @@ input_select:
 # ==========================================
 shell_command:
   send_coffee_data: >
-    sh -c "stty -F /dev/ttyACM0 115200 && echo '{{ payload }}' > /dev/ttyACM0"
+    sh -c "stty -F /dev/ttyACM0 115200 && echo '{{ payload }}' | tr '\n' ' ' > /dev/ttyACM0"
 
 # ==========================================
 # 3. DAS ZENTRALE SENDE-SKRIPT (DRY-Prinzip)
@@ -55,7 +55,7 @@ script:
       - service: shell_command.send_coffee_data
         data:
           payload: >-
-            {{ now().strftime('%H:%M %d.%m.%Y') }} 4 {{ states('input_number.kanne1_fill') | int(1) }} {{ 1 if is_state('input_boolean.kanne1_batt', 'on') else 0 }} {{ states('input_select.kanne1_state') | int(0) }} {{ 1 if is_state('input_boolean.kanne1_conn', 'on') else 0 }} {{ states('input_number.kanne1_temp') | int(11) }} {{ states('input_number.kanne2_fill') | int(2) }} {{ 1 if is_state('input_boolean.kanne2_batt', 'on') else 1 }} {{ states('input_select.kanne2_state') | int(1) }} {{ 1 if is_state('input_boolean.kanne2_conn', 'on') else 0 }} {{ states('input_number.kanne2_temp') | int(22) }} {{ states('input_number.kanne3_fill') | int(3) }} {{ 1 if is_state('input_boolean.kanne3_batt', 'on') else 0 }} {{ states('input_select.kanne3_state') | int(2) }} {{ 1 if is_state('input_boolean.kanne3_conn', 'on') else 1 }} {{ states('input_number.kanne3_temp') | int(33) }} {{ states('input_number.kanne4_fill') | int(4) }} {{ 1 if is_state('input_boolean.kanne4_batt', 'on') else 1 }} {{ states('input_select.kanne4_state') | int(3) }} {{ 1 if is_state('input_boolean.kanne4_conn', 'on') else 1 }} {{ states('input_number.kanne4_temp') | int(44) }}
+            {{ now().strftime('%H:%M %d.%m.%Y') }} 4 {{ states('sensor.kanne_1_fullstand') | int(0) }} {{ 1 if states('sensor.bthome_sensor_5dd2_spannung')|float(0) < 3.4 else 0 }} {{ 1 if states('sensor.bthome_sensor_5dd2_spannung') in ['unavailable', 'unknown'] else 0 }} {{ 1 if is_state('input_boolean.kanne1_is_brewing', 'on') else 0 }} {{ states('sensor.kanne_1_steam_level') | int(0) }} {{ states('sensor.kanne_1_alter_minuten') | int(0) }} {{ states('sensor.kanne_2_fullstand') | int(0) }} {{ 1 if states('sensor.coffeepot_bc82_spannung')|float(0) < 3.4 else 0 }} {{ 1 if states('sensor.coffeepot_bc82_spannung') in ['unavailable', 'unknown'] else 0 }} {{ 1 if is_state('input_boolean.kanne2_is_brewing', 'on') else 0 }} {{ states('sensor.kanne_2_steam_level') | int(0) }} {{ states('sensor.kanne_2_alter_minuten') | int(0) }} {{ states('sensor.kanne_3_fullstand') | int(0) }} {{ 1 if states('sensor.bthome_sensor_1cb9_spannung')|float(0) < 3.4 else 0 }} {{ 1 if states('sensor.bthome_sensor_1cb9_spannung') in ['unavailable', 'unknown'] else 0 }} {{ 1 if is_state('input_boolean.kanne3_is_brewing', 'on') else 0 }} {{ states('sensor.kanne_3_steam_level') | int(0) }} {{ states('sensor.kanne_3_alter_minuten') | int(0) }} {{ states('sensor.kanne_4_fullstand') | int(0) }} {{ 1 if states('sensor.bthome_sensor_fa6e_spannung')|float(0) < 3.4 else 0 }} {{ 1 if states('sensor.bthome_sensor_fa6e_spannung') in ['unavailable', 'unknown'] else 0 }} {{ 1 if is_state('input_boolean.kanne4_is_brewing', 'on') else 0 }} {{ states('sensor.kanne_4_steam_level') | int(0) }} {{ states('sensor.kanne_4_alter_minuten') | int(0) }} {{ states('input_number.kaffee_vorrat') | int(0) }} {{ states('input_number.milch_vorrat') | int(0) }} {{ states('input_number.kaffeefilter_vorrat') | int(0) }}
 
 # ==========================================
 # 4. DIE ZUSTANDSAUTOMATEN (Automationen)
