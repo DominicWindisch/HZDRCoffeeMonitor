@@ -1,0 +1,156 @@
+# Ladeerkennung fuer die Kannen anhand des Spannungsverlaufs.
+# In /config/packages/ legen (packages: !include_dir_named packages).
+#
+# Annahme: Spannung in V, Fuellstand 0..6.
+# Ladezustand:
+#   - Spannung steigt deutlich (Trend > +0.0010 V/min) -> Laden beginnt
+#   - oder Spannung > 4.10 V und faellt nicht (Trend > -0.0008 V/min)
+# Hysterese beim Ausschalten, damit es nicht flattert.
+#
+# Wenn der Fuellstand 1..6 ist, wird beim Laden 1 Tasse abgezogen.
+
+sensor:
+  - platform: derivative
+    source: sensor.bthome_sensor_5dd2_spannung
+    name: "Kanne 1 Spannungstrend"
+    unique_id: kanne_1_spannungstrend
+    time_window: "00:30:00"
+    unit_time: min
+    round: 5
+
+  - platform: derivative
+    source: sensor.coffeepot_bc82_spannung
+    name: "Kanne 2 Spannungstrend"
+    unique_id: kanne_2_spannungstrend
+    time_window: "00:30:00"
+    unit_time: min
+    round: 5
+
+  - platform: derivative
+    source: sensor.bthome_sensor_1cb9_spannung
+    name: "Kanne 3 Spannungstrend"
+    unique_id: kanne_3_spannungstrend
+    time_window: "00:30:00"
+    unit_time: min
+    round: 5
+
+  - platform: derivative
+    source: sensor.bthome_sensor_fa6e_spannung
+    name: "Kanne 4 Spannungstrend"
+    unique_id: kanne_4_spannungstrend
+    time_window: "00:30:00"
+    unit_time: min
+    round: 5
+
+
+template:
+  # --- Ladezustand mit Hysterese ---
+  - trigger:
+      - platform: state
+        entity_id: sensor.bthome_sensor_5dd2_spannung
+      - platform: state
+        entity_id: sensor.kanne_1_spannungstrend
+    binary_sensor:
+      - name: "Kanne 1 laedt"
+        unique_id: kanne_1_laedt
+        device_class: battery_charging
+        state: >-
+          {% set v = states('sensor.bthome_sensor_5dd2_spannung') | float(0) %}
+          {% set d = states('sensor.kanne_1_spannungstrend') | float(0) %}
+          {% if this.state == 'on' %}
+            {{ (v > 4.08 and d > -0.0012) or d > 0.0005 }}
+          {% else %}
+            {{ d > 0.0010 or (v > 4.10 and d > -0.0008) }}
+          {% endif %}
+
+  - trigger:
+      - platform: state
+        entity_id: sensor.coffeepot_bc82_spannung
+      - platform: state
+        entity_id: sensor.kanne_2_spannungstrend
+    binary_sensor:
+      - name: "Kanne 2 laedt"
+        unique_id: kanne_2_laedt
+        device_class: battery_charging
+        state: >-
+          {% set v = states('sensor.coffeepot_bc82_spannung') | float(0) %}
+          {% set d = states('sensor.kanne_2_spannungstrend') | float(0) %}
+          {% if this.state == 'on' %}
+            {{ (v > 4.08 and d > -0.0012) or d > 0.0005 }}
+          {% else %}
+            {{ d > 0.0010 or (v > 4.10 and d > -0.0008) }}
+          {% endif %}
+
+  - trigger:
+      - platform: state
+        entity_id: sensor.bthome_sensor_1cb9_spannung
+      - platform: state
+        entity_id: sensor.kanne_3_spannungstrend
+    binary_sensor:
+      - name: "Kanne 3 laedt"
+        unique_id: kanne_3_laedt
+        device_class: battery_charging
+        state: >-
+          {% set v = states('sensor.bthome_sensor_1cb9_spannung') | float(0) %}
+          {% set d = states('sensor.kanne_3_spannungstrend') | float(0) %}
+          {% if this.state == 'on' %}
+            {{ (v > 4.08 and d > -0.0012) or d > 0.0005 }}
+          {% else %}
+            {{ d > 0.0010 or (v > 4.10 and d > -0.0008) }}
+          {% endif %}
+
+  - trigger:
+      - platform: state
+        entity_id: sensor.bthome_sensor_fa6e_spannung
+      - platform: state
+        entity_id: sensor.kanne_4_spannungstrend
+    binary_sensor:
+      - name: "Kanne 4 laedt"
+        unique_id: kanne_4_laedt
+        device_class: battery_charging
+        state: >-
+          {% set v = states('sensor.bthome_sensor_fa6e_spannung') | float(0) %}
+          {% set d = states('sensor.kanne_4_spannungstrend') | float(0) %}
+          {% if this.state == 'on' %}
+            {{ (v > 4.08 and d > -0.0012) or d > 0.0005 }}
+          {% else %}
+            {{ d > 0.0010 or (v > 4.10 and d > -0.0008) }}
+          {% endif %}
+
+  # --- Fuellstand um 1 Tasse reduzieren, solange geladen wird ---
+  - sensor:
+      - name: "Kanne 1 Fullstand korrigiert"
+        unique_id: kanne_1_fullstand_korrigiert
+        availability: >-
+          {{ states('sensor.kanne_1_fullstand') not in ['unknown', 'unavailable'] }}
+        state: >-
+          {% set raw = states('sensor.kanne_1_fullstand') | int(0) %}
+          {% set corr = 1 if is_state('binary_sensor.kanne_1_laedt', 'on') else 0 %}
+          {{ [raw - corr, 0] | max }}
+
+      - name: "Kanne 2 Fullstand korrigiert"
+        unique_id: kanne_2_fullstand_korrigiert
+        availability: >-
+          {{ states('sensor.kanne_2_fullstand') not in ['unknown', 'unavailable'] }}
+        state: >-
+          {% set raw = states('sensor.kanne_2_fullstand') | int(0) %}
+          {% set corr = 1 if is_state('binary_sensor.kanne_2_laedt', 'on') else 0 %}
+          {{ [raw - corr, 0] | max }}
+
+      - name: "Kanne 3 Fullstand korrigiert"
+        unique_id: kanne_3_fullstand_korrigiert
+        availability: >-
+          {{ states('sensor.kanne_3_fullstand') not in ['unknown', 'unavailable'] }}
+        state: >-
+          {% set raw = states('sensor.kanne_3_fullstand') | int(0) %}
+          {% set corr = 1 if is_state('binary_sensor.kanne_3_laedt', 'on') else 0 %}
+          {{ [raw - corr, 0] | max }}
+
+      - name: "Kanne 4 Fullstand korrigiert"
+        unique_id: kanne_4_fullstand_korrigiert
+        availability: >-
+          {{ states('sensor.kanne_4_fullstand') not in ['unknown', 'unavailable'] }}
+        state: >-
+          {% set raw = states('sensor.kanne_4_fullstand') | int(0) %}
+          {% set corr = 1 if is_state('binary_sensor.kanne_4_laedt', 'on') else 0 %}
+          {{ [raw - corr, 0] | max }}

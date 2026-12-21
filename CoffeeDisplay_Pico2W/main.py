@@ -3,6 +3,7 @@ import network
 import epd_v2
 import struct
 import time
+import machine
 import framebuf
 import sprites
 import gc
@@ -12,18 +13,30 @@ from writer import Writer
 import font_clock
 import font_text
 
+rtc = machine.RTC()
+
+def timestamp():
+    try:
+        t = time.localtime()
+        return "%02d:%02d:%02d" % (t[3], t[4], t[5])
+    except Exception:
+        return "--:--:--"
+
+def log(msg):
+    print("[%s] %s" % (timestamp(), msg))
+
 # Kurze Pause zum Einschwingen der Spannung bei Netzteilen
 time.sleep(2.0)
 
-print("=== Coffee Monitor: Modern Tile Dashboard ===")
+log("=== Coffee Monitor: Modern Tile Dashboard ===")
 
 # --- BLE SCANNER SETUP ---
 ble = bluetooth.BLE()
-print("> wake up radio chip via WLAN")
+log("> wake up radio chip via WLAN")
 wlan = network.WLAN(network.STA_IF)
 wlan.active(True)
 time.sleep(0.5)
-print("> activate BLE")
+log("> activate BLE")
 ble.active(True)
 
 epd = epd_v2.EPD_7in5()
@@ -33,12 +46,15 @@ is_sleeping = False
 # --- BLUETOOTH IRQ ---
 new_ble_data = None
 ble_update_flag = False
-broadcaster_addr = None
+rejected_raw = None
+rejected_flag = False
+rejected_addr = None
+rx_addr = None
 
 def bt_irq(event, data):
-    global new_ble_data, ble_update_flag, broadcaster_addr
+    global new_ble_data, ble_update_flag, rejected_raw, rejected_flag, rejected_addr, rx_addr
     if event == 5: # _IRQ_SCAN_RESULT
-        addr_type, addr, adv_type, rssi, adv_data = data
+        _, addr, _, _, adv_data = data
 
         i = 0
         found_data = None
@@ -63,25 +79,35 @@ def bt_irq(event, data):
                 off += 1
             candidate = raw_payload[off:off + 18]
 
-            # Auf plausiblen Zeitstempel pruefen und die Adresse des
-            # CoffeeProxy-Broadcasters merken; Fremdgeraete mit derselben
-            # Manufacturer-ID 0xCAFE werden ignoriert.
+            # Auf plausiblen Zeitstempel und Kannen-Inhalte pruefen.
+            # Kaputte/verschobene Pakete werden verworfen; gueltige Pakete
+            # werden unabhaengig von einer evtl. wechselnden BLE-Adresse
+            # akzeptiert.
             hour = candidate[0]
             minute = candidate[1]
             day = candidate[2]
             month = candidate[3]
             year = candidate[4] | (candidate[5] << 8)
-            if (hour <= 23 and minute <= 59 and 1 <= day <= 31 and
-                    1 <= month <= 12 and 2024 <= year <= 2100):
-                addr_b = bytes(addr)
-                if broadcaster_addr is None:
-                    broadcaster_addr = addr_b
-                if addr_b == broadcaster_addr:
-                    new_ble_data = bytes(candidate)
-                    ble_update_flag = True
+            n_pots = candidate[6]
+            fills_ok = n_pots <= 4
+            if fills_ok:
+                for i in range(4):
+                    if (candidate[7 + i * 2] & 0x07) > 6:
+                        fills_ok = False
+                        break
+            if (fills_ok and hour <= 23 and minute <= 59 and
+                    1 <= day <= 31 and 1 <= month <= 12 and
+                    2024 <= year <= 2100):
+                new_ble_data = bytes(candidate)
+                rx_addr = bytes(addr)
+                ble_update_flag = True
+            else:
+                rejected_raw = bytes(raw_payload[:18])
+                rejected_addr = bytes(addr)
+                rejected_flag = True
 
 ble.irq(bt_irq)
-print("> activate gap_scan")
+log("> activate gap_scan")
 ble.gap_scan(0, 30000, 30000)
 
 # --- ZEICHEN-FUNKTIONEN ---
@@ -117,7 +143,7 @@ SUPPLY_H = 292
 SUPPLY_LINES = ("Kaffee", "Milch", "Filter")
 # Ab diesem Wert ist der Balken voll; alles darueber bleibt ebenfalls voll.
 # Bei Bedarf je Vorrat anpassen, z.B. (10, 10, 20).
-SUPPLY_MAX = (10, 10, 10)
+SUPPLY_MAX = (10, 10, 3)
 
 # 32x32 Symbole (MONO_HLSB, 0 = schwarz, 1 = weiss)
 _ICON_BEANS = b'\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xfe\x1f\xff\xff\xfc\x0f\xff\xff\xf8\x07\xff\xff\xf0\x03\xf8\x7f\xe1\xa1\xf0?\xe3\x91\xe0\x1f\xe3\xd1\xc0\x0f\xc7\xc8\x86\x87\xc7\xd8\x8eG\xc7\x98\x8fG\xc7\xb8\x1f#\xc78\x1fc\xc78\x1ec\xc7\xb8\x1e\xe3\xc7\x98\x1c\xe3\xe3\x91\x1c\xe3\xe3\x91\x1e\xe3\xe1\xa1\x1ec\xf0\x03\x8eG\xf8\x07\x8eG\xfc\x0f\x86\x87\xfe\x1f\xc0\x0f\xff\xff\xe0\x1f\xff\xff\xf0?\xff\xff\xf8\x7f\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff'
@@ -338,7 +364,7 @@ def draw_header(time_str_spaced, date_str):
     
     display_proxy.hline(0, 110, 800, 0x00)
 
-print("> var init")
+log("> var init")
 current_hour = 12
 current_min = 0
 current_day = 1
@@ -349,13 +375,16 @@ coffee_pots_data = [{'fill': 0, 'batt': 0, 'conn': 1, 'is_brewing': 0, 'steam_le
 supplies_data = [0, 0, 0]  # Kaffeebohnen, Milch, Kaffeefilter
 
 last_ble_rx_ms = time.ticks_ms()
+last_dup_log_ms = time.ticks_ms()
+last_rejected_raw = None
+last_rejected_log_ms = time.ticks_ms()
 last_minute_tick = time.ticks_ms()
 last_update_time = "Niemals"
 last_full_refresh = -1
 needs_display_update = False
 last_processed_payload = b''
 
-print("> var init complete")
+log("> var init complete")
 
 # --- REFRESH LOGIK ---
 def get_dirty_rect(old, new, width, height):
@@ -390,7 +419,7 @@ def get_dirty_rect(old, new, width, height):
 def do_full_refresh():
     global last_full_refresh
     last_full_refresh = current_min
-    print("=> Starte FULL REFRESH...")
+    log("=> Starte FULL REFRESH...")
     epd.init()
     display_proxy.fill(0xff)
 
@@ -403,44 +432,54 @@ def do_full_refresh():
     epd.display()
     epd.init_part()
     gc.collect()
-    print("Full Refresh abgeschlossen.")
+    log("Full Refresh abgeschlossen.")
 
 def do_partial_refresh():
     rect = get_dirty_rect(epd.buffer_old, epd.buffer_black, epd.width, epd.height)
     if rect is None:
-        print("=> Keine Aenderung, kein Refresh.")
+        log("=> Keine Aenderung, kein Refresh.")
         return
     x, y, w, h = rect
-    print(f"=> PARTIAL REFRESH: x={x} y={y} w={w} h={h}")
+    log(f"=> PARTIAL REFRESH: x={x} y={y} w={w} h={h}")
     epd.display_Partial(x, y, w, h)
     gc.collect()
 
 # ==========================================
 # APPLIKATIONS-SCHLEIFE
 # ==========================================
-print("> inital full refresh")
+log("> inital full refresh")
 do_full_refresh()
 
 try:
     while True:
         current_time_ms = time.ticks_ms()
+
+        if rejected_flag:
+            rejected_flag = False
+            if (rejected_raw != last_rejected_raw or
+                    time.ticks_diff(current_time_ms, last_rejected_log_ms) >= 2000):
+                log(f"BLE RX abgelehnt addr={rejected_addr}: {rejected_raw}")
+                last_rejected_raw = rejected_raw
+                last_rejected_log_ms = current_time_ms
         
         # 1. Prüfen, ob NEUE BLE-Daten da sind
         if ble_update_flag:
             ble_update_flag = False
             
             if new_ble_data == last_processed_payload:
+                if time.ticks_diff(current_time_ms, last_dup_log_ms) >= 5000:
+                    log(f"BLE RX unveraendert ({len(new_ble_data)} B)")
+                    last_dup_log_ms = current_time_ms
                 continue
                 
             last_processed_payload = new_ble_data
             last_ble_rx_ms = current_time_ms
             last_minute_tick = current_time_ms 
             
-            print("\n--- NEUES BLE PAKET EMPFANGEN ---")
-            print(f"raw: {new_ble_data}")
+            log(f"BLE RX raw addr={rx_addr}: {new_ble_data}")
             
             if len(new_ble_data) < 15:
-                print("FEHLER: Paket zu kurz!")
+                log("FEHLER: Paket zu kurz!")
                 continue
 
             temp_hour  = new_ble_data[0]
@@ -452,9 +491,11 @@ try:
             if not (0 <= temp_hour <= 23) or not (0 <= temp_min <= 59) or \
                not (1 <= temp_day <= 31) or not (1 <= temp_month <= 12) or \
                not (2024 <= temp_year <= 2100):
-                print(f"FEHLER: Unplausible Zeit empfangen. Paket verworfen!")
+                log(f"FEHLER: Unplausible Zeit empfangen. Paket verworfen!")
                 continue
 
+            rtc.datetime((temp_year, temp_month, temp_day, 0,
+                          temp_hour, temp_min, 0, 0))
             current_hour  = temp_hour
             current_min   = temp_min
             current_day   = temp_day
@@ -484,7 +525,7 @@ try:
                 age_mins    = (val >> 8) & 0xFF
                 
                 if fill > 6:
-                    print(f"FEHLER: Unplausible Daten Kanne {i//2 + 1}. Paket verworfen!")
+                    log(f"FEHLER: Unplausible Daten Kanne {i//2 + 1}. Paket verworfen!")
                     daten_sind_valide = False
                     break
                 
@@ -511,7 +552,7 @@ try:
             if current_min >= 60:
                 current_min = 0
                 current_hour = (current_hour + 1) % 24
-                print(f"Volle Stunde ({current_hour:02d}:00) - Führe Display-Wartung durch!")
+                log(f"Volle Stunde ({current_hour:02d}:00) - Führe Display-Wartung durch!")
             
             needs_display_update = True
 
@@ -524,14 +565,14 @@ try:
 
             if current_hour >= 20 or current_hour < 6:
                 if not is_sleeping:
-                    print("Gehe in den Nachtschlaf...")
+                    log("Gehe in den Nachtschlaf...")
                     do_full_refresh()
                     epd.sleep()
                     is_sleeping = True
                 continue
 
             if is_sleeping:
-                print("Guten Morgen! Wache auf...")
+                log("Guten Morgen! Wache auf...")
                 do_full_refresh()
                 is_sleeping = False
                 continue
@@ -548,5 +589,5 @@ try:
         time.sleep(0.1)
 
 except KeyboardInterrupt:
-    print("Beendet.")
+    log("Beendet.")
     epd.sleep()
